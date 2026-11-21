@@ -6309,24 +6309,29 @@ lvgl:
               flex_align_track: CENTER
             widgets:
             - label:
+                id: w_wc_new_i
                 text: 󰑐
                 text_font: icon18
                 text_color: 0x38BDF8
             - label:
+                id: w_wc_new_l
                 text: NEW WATER CHANGE
                 text_font: f13
                 text_color: 0x38BDF8
-            - label:
-                text: (hold)
-                text_font: f11
-                text_color: 0x64748B
             clickable: false
         pressed:
           bg_color: 0x212E3D
-        on_long_press:
-        - mqtt.publish:
-            topic: water-flow-change/button/new_water_change/command
-            payload: PRESS
+        on_click:
+        - if:
+            condition:
+              lambda: return id(wc_online);
+            then:
+            - lambda: id(wc_reset_pending) = false; id(wc_reset_sent_ms) = millis();
+            - mqtt.publish:
+                topic: water-flow-change/button/new_water_change/command
+                payload: PRESS
+            else:
+            - lambda: id(wc_reset_pending) = true;
     - obj:
         x: 648
         y: 66
@@ -7516,6 +7521,11 @@ interval:
             col(id(w_wc_drain_l), dr ? 0xFB923C : 0x64748B); col(id(w_wc_drain_i), dr ? 0xFB923C : 0x64748B);
             col(id(w_wc_fill_l), !dr ? 0x38BDF8 : 0x64748B); col(id(w_wc_fill_i), !dr ? 0x38BDF8 : 0x64748B);
             txt(id(w_wc_switch_l), dr ? "SWITCH MODE (REFILL)" : "SWITCH MODE (DRAIN)");
+            // New Water Change button: say what a tap did / will do.
+            if (id(wc_reset_pending)) { txt(id(w_wc_new_l), "RESETS WHEN METER IS ON"); col(id(w_wc_new_l), 0xFBBF24); col(id(w_wc_new_i), 0xFBBF24); }
+            else if (id(wc_reset_sent_ms) != 0 && millis() - id(wc_reset_sent_ms) < 5000) { txt(id(w_wc_new_l), "NEW CHANGE STARTED"); col(id(w_wc_new_l), 0x10B981); col(id(w_wc_new_i), 0x10B981); }
+            else if (!id(wc_online)) { txt(id(w_wc_new_l), "NEW WATER CHANGE (METER OFF)"); col(id(w_wc_new_l), 0x64748B); col(id(w_wc_new_i), 0x64748B); }
+            else { txt(id(w_wc_new_l), "NEW WATER CHANGE"); col(id(w_wc_new_l), 0x38BDF8); col(id(w_wc_new_i), 0x38BDF8); }
             if (!id(wc_online)) txt(id(w_wc_state_l), "METER OFFLINE");
             else if (!id(wc_flowing)) txt(id(w_wc_state_l), "%s • IDLE", dr ? "DRAINING" : "REFILLING");
             else if (std::isnan(id(wc_rate))) txt(id(w_wc_state_l), "%s ACTIVE", dr ? "DRAINING" : "REFILLING");

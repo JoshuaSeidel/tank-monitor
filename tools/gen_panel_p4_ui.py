@@ -685,12 +685,19 @@ def wc_page():
             kids=[row(None, 0, 0, align="CENTER", gap=8, h=24, kids=[
                 icon(None, "swap", 18, "text2"),
                 label("w_wc_switch_l", "SWITCH MODE", "f13", "text2")])]),
+        # A TAP starts a new change (user, 2026-11-21: holding did nothing --
+        # the hose meter was switched off, so the MQTT press went nowhere).
+        # Meter online: press it now. Offline: remember it and press it the
+        # moment the meter's status turns online (panel_p4_feeds.yaml).
         button("w_wc_new", 334, 534, 302, 56, bg="card1", border="cyan_deep",
-               on_long_press=[publish("water-flow-change/button/new_water_change/command", "PRESS")],
+               on_click=[{"if": {
+                   "condition": {"lambda": "return id(wc_online);"},
+                   "then": [{"lambda": "id(wc_reset_pending) = false; id(wc_reset_sent_ms) = millis();"},
+                            publish("water-flow-change/button/new_water_change/command", "PRESS")],
+                   "else": [{"lambda": "id(wc_reset_pending) = true;"}]}}],
                kids=[row(None, 0, 0, align="CENTER", gap=8, h=24, kids=[
-                   icon(None, "refresh", 18, "cyan"),
-                   label(None, "NEW WATER CHANGE", "f13", "cyan"),
-                   label(None, "(hold)", "f11", "muted")])]),
+                   icon("w_wc_new_i", "refresh", 18, "cyan"),
+                   label("w_wc_new_l", "NEW WATER CHANGE", "f13", "cyan")])]),
         box(None, 648, 66, 362, 384, bg="card1", border="border", radius=14, kids=[
             icon(None, "filter", 18, "cyan", x=18, y=20),
             label(None, "RO FILTER SYSTEM", "f15", x=46, y=21),
@@ -1165,6 +1172,11 @@ col(id(w_clock), C_TEXT);
   col(id(w_wc_drain_l), dr ? 0xFB923C : 0x64748B); col(id(w_wc_drain_i), dr ? 0xFB923C : 0x64748B);
   col(id(w_wc_fill_l), !dr ? 0x38BDF8 : 0x64748B); col(id(w_wc_fill_i), !dr ? 0x38BDF8 : 0x64748B);
   txt(id(w_wc_switch_l), dr ? "SWITCH MODE (REFILL)" : "SWITCH MODE (DRAIN)");
+  // New Water Change button: say what a tap did / will do.
+  if (id(wc_reset_pending)) { txt(id(w_wc_new_l), "RESETS WHEN METER IS ON"); col(id(w_wc_new_l), 0xFBBF24); col(id(w_wc_new_i), 0xFBBF24); }
+  else if (id(wc_reset_sent_ms) != 0 && millis() - id(wc_reset_sent_ms) < 5000) { txt(id(w_wc_new_l), "NEW CHANGE STARTED"); col(id(w_wc_new_l), 0x10B981); col(id(w_wc_new_i), 0x10B981); }
+  else if (!id(wc_online)) { txt(id(w_wc_new_l), "NEW WATER CHANGE (METER OFF)"); col(id(w_wc_new_l), 0x64748B); col(id(w_wc_new_i), 0x64748B); }
+  else { txt(id(w_wc_new_l), "NEW WATER CHANGE"); col(id(w_wc_new_l), 0x38BDF8); col(id(w_wc_new_i), 0x38BDF8); }
   if (!id(wc_online)) txt(id(w_wc_state_l), "METER OFFLINE");
   else if (!id(wc_flowing)) txt(id(w_wc_state_l), "%s • IDLE", dr ? "DRAINING" : "REFILLING");
   else if (std::isnan(id(wc_rate))) txt(id(w_wc_state_l), "%s ACTIVE", dr ? "DRAINING" : "REFILLING");

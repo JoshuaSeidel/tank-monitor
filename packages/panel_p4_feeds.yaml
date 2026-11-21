@@ -116,6 +116,18 @@ globals:
     type: bool
     restore_value: false
     initial_value: 'false'
+  # New Water Change tapped while the hose meter was off: pressed for real
+  # when its status next turns online (the meter is battery, switched on only
+  # for changes, and an MQTT command to an offline device is simply lost).
+  - id: wc_reset_pending
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+  # millis() of the last New Water Change actually sent, for the "started" note.
+  - id: wc_reset_sent_ms
+    type: uint32_t
+    restore_value: false
+    initial_value: '0'
   # Wall clock of the last time a new change started, i.e. "Removed This
   # Change" went from something back to zero. Restored: it is a date the
   # panel should remember across reboots.
@@ -278,7 +290,18 @@ mqtt:
     - topic: water-flow-ro/status
       then: [lambda: 'id(ro_online) = (x == "online");']
     - topic: water-flow-change/status
-      then: [lambda: 'id(wc_online) = (x == "online");']
+      then:
+        - lambda: 'id(wc_online) = (x == "online");'
+        - if:
+            condition:
+              lambda: 'return id(wc_online) && id(wc_reset_pending);'
+            then:
+              # give the meter a moment to finish subscribing after it connects
+              - delay: 3s
+              - lambda: 'id(wc_reset_pending) = false; id(wc_reset_sent_ms) = millis();'
+              - mqtt.publish:
+                  topic: water-flow-change/button/new_water_change/command
+                  payload: PRESS
     - topic: water-flow-ro/binary_sensor/fill_target_reached/state
       then: [lambda: 'id(ro_reached) = (x == "ON");']
     - topic: water-flow-ro/binary_sensor/flowing/state
