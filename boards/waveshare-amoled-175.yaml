@@ -113,7 +113,11 @@ display:
     id: amoled
     model: WAVESHARE-ESP32-S3-TOUCH-AMOLED-1.75
     spi_id: amoled_bus
-    dimensions: {width: 466, height: 466}
+    # NO `dimensions:` - the model preset defines 466x466 WITH offset_width: 6
+    # (the CO5300's memory starts six columns before the glass). Overriding
+    # dimensions resets that offset to 0, so a 6-pixel strip at one edge is never
+    # written and keeps stale pixels. Confirmed on hardware on the aiva answer
+    # panel, which had a green strip no black fill could clear.
     auto_clear_enabled: false
     update_interval: never
     # AMOLED is emissive -- there is no backlight to dim, so brightness is a
