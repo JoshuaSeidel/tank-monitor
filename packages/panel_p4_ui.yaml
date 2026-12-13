@@ -8053,7 +8053,14 @@ interval:
             // ---- TDS / pH tiles and detail cards
             {
               const float tds = id(t16_tds), tm = id(t16_tds_mean);
-              const float lo = 330.0f, hi = 390.0f, al = 410.0f, mx = NAN;
+              // 2026-12-13: band/alert moved 330-390/410 -> 250-300/330 and the
+              // track axis 280-450 -> 200-380. The nano TDS probe was calibrated
+              // that day (K 1.0 -> 0.8501); before it the board read about 18%
+              // high, so the old numbers were set against an inflated scale and
+              // the tank could never reach them. 266 ppm right after the 12-13
+              // water change. Keep in step with input_number.aquarium_tds_alert_above
+              // and automation.aquarium_tds_above_target, which carry the same 330.
+              const float lo = 250.0f, hi = 300.0f, al = 330.0f, mx = NAN;
               const float jv = std::isnan(tm) ? tds : tm;
               const int tj = judge(jv, lo, hi, al, 15.0f);
               const uint32_t tcol = tj < 0 ? 0x94A3B8 : J_COL[tj];
@@ -8072,7 +8079,7 @@ interval:
               if (std::isnan(tm)) txt(id(w_t16_tds_side), ""); else txt(id(w_t16_tds_side), "1h avg: %.0f", tm);
               col(id(w_t16_tds_side), stale ? 0x64748B : C_CYAN);
               range(id(w_t16_tds_trk), id(w_t16_tds_trk_band), id(w_t16_tds_trk_mark), live ? jv : NAN,
-                    lo, hi, 280.0f, 450.0f, tcol);
+                    lo, hi, 200.0f, 380.0f, tcol);
               // detail
               if (std::isnan(tds)) txt(id(w_t16_d_tds), "--"); else txt(id(w_t16_d_tds), "%.0f", tds);
               col(id(w_t16_d_tds), stale ? 0x64748B : 0xF8FAFC);
@@ -8085,7 +8092,7 @@ interval:
               txt(id(w_t16_d_tds_t2), "Alert: %.0f", al);
               if (std::isnan(mx)) txt(id(w_t16_d_tds_t3), "%s", ""); else txt(id(w_t16_d_tds_t3), "Max: %.0f", mx);
               range(id(w_t16_d_tds_trk), id(w_t16_d_tds_trk_band), id(w_t16_d_tds_trk_mark), live ? jv : NAN,
-                    lo, hi, 280.0f, 450.0f, tcol);
+                    lo, hi, 200.0f, 380.0f, tcol);
 
               const float ph = id(t16_ph);
               const bool ph_live = id(t16_ph_ms) != 0 && now_ms - id(t16_ph_ms) < 3600000;
