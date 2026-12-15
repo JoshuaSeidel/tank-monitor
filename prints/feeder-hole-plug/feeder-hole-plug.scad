@@ -11,7 +11,8 @@
 // 3+ walls, 20% infill. Print part = "test" first: a 3 mm tall slice that
 // checks the fit in a few minutes before the full plug.
 //
-// v3: back edge (no arrow) comes in 5 mm for a rim mount.
+// v4 (12-15): back reaches the hole edge again, with a 33.5 x 5 mm notch for the
+// rim mount, 15 mm (less clearance) from the tank's right end.
 // Lip: 5 mm left/right, 7 mm on the arrow side, none on the back.
 //
 // Too loose -> raise interference by 0.1. Won't go in -> lower it by 0.1.
@@ -34,7 +35,13 @@ wall         = 5.0;     // sleeve wall; 2.4 was too flimsy to hold securely (12-
 lip_side     = 5.0;     // lip overhang on the left and right
 lip_front    = 7.0;     // arrow side (+y); was 5, user asked +2 mm (12-12)
 lip_back     = 0.0;     // side opposite the arrow (-y); was 5, user asked 5 mm shorter (12-12)
-back_inset   = 5.0;     // v3 (12-15): back of plug (and lip) stops 5 mm short of the hole's back edge,
+back_inset   = 0.0;     // v4: back reaches the hole edge again; only the mount notch is cut
+mount_w      = 32.5;    // rim mount width (user, 12-15)
+mount_gap    = 15.0;    // hole end -> mount, measured on the tank's RIGHT (facing the front glass)
+mount_depth  = 5.0;     // how far the mount reaches into the hole from the back edge
+notch_clear  = 0.5;     // clearance each side of the mount
+// (v3 value was:)
+v3_back_inset = 5.0;     // v3 (12-15): back of plug (and lip) stops 5 mm short of the hole's back edge,
                         // leaving room for a mount on the rim; no ribs on that face
 lip_r        = 3.0;     // lip corner radius where there is overhang
 lip_t        = 2.0;     // lip thickness
@@ -110,8 +117,20 @@ module lip() {
     }
 }
 
+// Notch for the rim mount, on the back (-y) edge. Viewed from the front glass,
+// the arrow points at you and the tank's right is the plug's -x end.
+nx0 = -hole_x / 2 + mount_gap - notch_clear;
+nx1 = nx0 + mount_w + 2 * notch_clear;
+ny1 = -hole_y / 2 + mount_depth;
+
 // Lip face on the bed: lip spans z = 0..lip_t, body above it.
-translate([0, 0, lip_t]) {
-    lip();
-    translate([0, by_shift, 0]) body();
+translate([0, 0, lip_t]) difference() {
+    union() {
+        lip();
+        translate([0, by_shift, 0]) body();
+        // solid wall behind the notch so it is not a paper-thin skin
+        translate([nx0 - 2, ny1, 0]) cube([nx1 - nx0 + 4, 3, depth]);
+    }
+    translate([nx0, -hole_y / 2 - lip_back - 1, -lip_t - 1])
+        cube([nx1 - nx0, ny1 + hole_y / 2 + lip_back + 1, depth + lip_t + 2]);
 }
