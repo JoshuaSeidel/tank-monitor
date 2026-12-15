@@ -11,6 +11,7 @@
 // 3+ walls, 20% infill. Print part = "test" first: a 3 mm tall slice that
 // checks the fit in a few minutes before the full plug.
 //
+// v3: back edge (no arrow) comes in 5 mm for a rim mount.
 // Lip: 5 mm left/right, 7 mm on the arrow side, none on the back.
 //
 // Too loose -> raise interference by 0.1. Won't go in -> lower it by 0.1.
@@ -33,6 +34,8 @@ wall         = 5.0;     // sleeve wall; 2.4 was too flimsy to hold securely (12-
 lip_side     = 5.0;     // lip overhang on the left and right
 lip_front    = 7.0;     // arrow side (+y); was 5, user asked +2 mm (12-12)
 lip_back     = 0.0;     // side opposite the arrow (-y); was 5, user asked 5 mm shorter (12-12)
+back_inset   = 5.0;     // v3 (12-15): back of plug (and lip) stops 5 mm short of the hole's back edge,
+                        // leaving room for a mount on the rim; no ribs on that face
 lip_r        = 3.0;     // lip corner radius where there is overhang
 lip_t        = 2.0;     // lip thickness
 $fn = 48;
@@ -40,7 +43,8 @@ $fn = 48;
 depth = (part == "test") ? 3.0 : cover_t;
 
 bx = hole_x - 2 * body_gap;
-by = hole_y - 2 * body_gap;
+by = hole_y - back_inset - 2 * body_gap;
+by_shift = back_inset / 2;   // body is pushed toward the front
 
 module rrect(x, y, r, h) {
     linear_extrude(h)
@@ -82,12 +86,13 @@ module ribs() {
     translate([ bx / 2 - 0.5, 0, 0])                  rib(by - 4 * corner_r);
     translate([-bx / 2 + 0.5, 0, 0]) mirror([1, 0, 0]) rib(by - 4 * corner_r);
     translate([0,  by / 2 - 0.5, 0]) rotate(90)                  rib(bx - 4 * corner_r);
-    translate([0, -by / 2 + 0.5, 0]) rotate(90) mirror([1, 0, 0]) rib(bx - 4 * corner_r);
+    if (back_inset <= 0)
+        translate([0, -by / 2 + 0.5, 0]) rotate(90) mirror([1, 0, 0]) rib(bx - 4 * corner_r);
 }
 
 module lip() {
     x0 = -hole_x / 2 - lip_side;  x1 = hole_x / 2 + lip_side;
-    y0 = -hole_y / 2 - lip_back;  y1 = hole_y / 2 + lip_front;
+    y0 = -hole_y / 2 + back_inset - lip_back;  y1 = hole_y / 2 + lip_front;
     difference() {
         translate([0, 0, -lip_t]) linear_extrude(lip_t) hull() {
             // rounded front corners; the back corners stay square when there
@@ -108,5 +113,5 @@ module lip() {
 // Lip face on the bed: lip spans z = 0..lip_t, body above it.
 translate([0, 0, lip_t]) {
     lip();
-    body();
+    translate([0, by_shift, 0]) body();
 }
