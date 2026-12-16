@@ -223,3 +223,13 @@ async def to_code(config):
         # Let's Encrypt's ECDSA chain (E5-E9 intermediates) signs with
         # SHA-384, which ESPHome strips from mbedTLS unless asked.
         esp32.require_mbedtls_sha512()
+        # Hold the TLS record buffers only while a record is in flight. Static
+        # buffers pin ~20 KB (16 KB in + 4 KB out) for the life of the kept-alive
+        # connection; on the 75 gal all-in-one (BLE central + peripheral, no
+        # PSRAM) that took the largest free block from 31.7 KB to 9.7 KB on the
+        # first flash (2026-12-16). Responses here are small, so each record's
+        # buffer is small too. The CA bundle and the handshake's config data are
+        # freed once the session is up.
+        esp32.add_idf_sdkconfig_option("CONFIG_MBEDTLS_DYNAMIC_BUFFER", True)
+        esp32.add_idf_sdkconfig_option("CONFIG_MBEDTLS_DYNAMIC_FREE_CONFIG_DATA", True)
+        esp32.add_idf_sdkconfig_option("CONFIG_MBEDTLS_DYNAMIC_FREE_CA_CERT", True)
