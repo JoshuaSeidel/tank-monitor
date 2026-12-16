@@ -17,6 +17,23 @@ component is the device half of that protocol:
                             through the entity's own call API and is acked
                             to /v1/device/commands/{id}/result.
 
+  Remote firmware: a hello or states reply may carry "firmware": {id, size,
+                            sha256}. The task GETs /v1/device/firmware/{id}
+                            over the same connection straight into the next
+                            OTA slot, checks the SHA-256, the image itself
+                            (esp_ota_end) and that it was built for this node
+                            (project_name), then sets the boot slot, posts
+                            /v1/device/firmware/{id}/result "flashed" and the
+                            main loop reboots. The new build is on trial
+                            (NVS tank_cloud/ota): no accepted hello within 10
+                            minutes and it switches back to the old slot by
+                            itself; the old build then reports "rolled_back".
+                            hello carries app_elf_sha256 so the server knows
+                            which build is running. A build WITHOUT this
+                            component cannot be rolled back this way (only by
+                            the bootloader if it fails to start, or from the
+                            web page's firmware slots).
+
 NOTHING HERE MAY STALL THE MAIN LOOP. That loop runs the heaters, and the
 task watchdog reboots the board after 5 s without it. 2026-09-30: a 4-minute
 router outage did exactly that to the 75 gal through a blocking MQTT publish

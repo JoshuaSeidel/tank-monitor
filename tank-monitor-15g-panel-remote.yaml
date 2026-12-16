@@ -30,6 +30,9 @@ substitutions:
   device_name: tank-monitor-15g
   friendly_name: Tank Monitor 15G Panel
   s3_ble_mac: "E0:72:A1:F7:D6:4E"
+  # The panel's own key for the Tank Monitor API -- a second device on the
+  # 15 gal tank, so it can be updated from the app too.
+  tank_cloud_key: !secret tank_cloud_key_15g_panel
 
 packages:
   tank_monitor:
@@ -51,6 +54,8 @@ packages:
       # The SD archive and the panel's BLE link to the controller; brings in
       # the panel's own Settings / Calibrate / Water test pages with it.
       - packages/sd_archive_panel.yaml
+      # The API link, for remote firmware updates and the panel's state.
+      - packages/tank_cloud.yaml
       # LAST: removes MQTT and sets Kaiden's Wi-Fi.
       - packages/standalone.yaml
     refresh: 0s

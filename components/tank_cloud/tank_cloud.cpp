@@ -10,8 +10,13 @@
 #ifdef CONFIG_MBEDTLS_CERTIFICATE_BUNDLE
 #include <esp_crt_bundle.h>
 #endif
+#include <esp_app_desc.h>
 #include <esp_heap_caps.h>
+#include <esp_ota_ops.h>
+#include <esp_partition.h>
 #include <esp_timer.h>
+#include <mbedtls/sha256.h>
+#include <nvs.h>
 
 #include <algorithm>
 #include <cinttypes>
@@ -252,6 +257,15 @@ void TankCloud::capture_(Slot &s) {
 
 void TankCloud::loop() {
   this->net_up_ = network::is_connected();
+
+  if (this->reboot_pending_) {
+    // A new build is in the next slot (or the old one is back). From the
+    // main loop, through ESPHome's own shutdown path, like any OTA.
+    this->reboot_pending_ = false;
+    ESP_LOGW(TAG, "Restarting into the new firmware");
+    App.safe_reboot();
+    return;
+  }
 
   if (this->missed_ && xSemaphoreTake(this->state_mutex_, 0) == pdTRUE) {
     this->missed_ = false;
@@ -755,6 +769,11 @@ bool TankCloud::hello_() {
     snprintf(fw, sizeof(fw), "config 0x%08" PRIx32 ", built %s", App.get_config_hash(), built);
     doc["firmware_version"] = fw;
     doc["esphome_version"] = ESPHOME_VERSION;
+    // Identifies this exact build, so the server knows when an update it
+    // sent is the one now running.
+    char elf_sha[65];
+    if (esp_app_get_elf_sha256(elf_sha, sizeof(elf_sha)) == 64)
+      doc["app_elf_sha256"] = elf_sha;
     doc["entities"].to<JsonArray>();
     size_t len = serializeJson(doc, prefix, sizeof(prefix));
     if (len < 3 || len >= sizeof(prefix) - 1 || strcmp(prefix + len - 3, "[]}") != 0) {
@@ -785,6 +804,14 @@ bool TankCloud::hello_() {
   this->stack_free_ = uxTaskGetStackHighWaterMark(nullptr);
   this->log_heap_("Hello accepted");
   this->set_status_("online");
+  if (this->trial_) {
+    // The new build reached the API: it stays.
+    this->trial_ = false;
+    ESP_LOGI(TAG, "New firmware reached the API; keeping it");
+    this->queue_fw_result_(this->trial_id_, "installed", nullptr);
+    this->fw_result_clears_record_ = true;
+  }
+  this->take_offer_();
   return true;
 }
 
@@ -839,6 +866,7 @@ bool TankCloud::post_states_(bool full) {
   int pending = proto::parse_states_reply(this->resp_buf_, this->resp_len_);
   if (pending > 0)
     this->commands_pending_ = pending;
+  this->take_offer_();
   this->stack_free_ = uxTaskGetStackHighWaterMark(nullptr);
   return true;
 }
@@ -955,9 +983,17 @@ void TankCloud::task_() {
   }
   this->stack_free_ = uxTaskGetStackHighWaterMark(nullptr);
   this->set_status_("waiting for network");
+  this->ota_boot_check_();
 
   for (;;) {
     const uint32_t now = millis();
+    // First, and whatever the network is doing: a new build that cannot
+    // reach the API is rolled back even while Wi-Fi is down.
+    this->trial_check_();
+    if (this->reboot_pending_) {
+      vTaskDelay(pdMS_TO_TICKS(500));
+      continue;
+    }
 
     if (!this->net_up_) {
       if (this->was_net_up_) {
@@ -991,6 +1027,13 @@ void TankCloud::task_() {
       continue;
     if (!this->pending_results_.empty() && !this->post_results_())
       continue;
+    if (this->fw_result_pending_ && !this->post_firmware_result_())
+      continue;
+    if (this->offer_.present && !this->trial_ && this->outstanding_ == 0 &&
+        static_cast<int32_t>(now - this->offer_retry_ms_) >= 0) {
+      this->install_firmware_();
+      continue;
+    }
     if (this->outstanding_ > 0) {
       // The main loop runs commands within one iteration (~16 ms).
       vTaskDelay(pdMS_TO_TICKS(20));
@@ -1021,6 +1064,314 @@ void TankCloud::task_() {
     }
     vTaskDelay(pdMS_TO_TICKS(50));
   }
+}
+
+
+// ======================================================= remote firmware
+//
+// The server offers a build ("firmware" in the hello and states replies);
+// this task downloads it over the same connection straight into the next
+// OTA slot, checks it end to end, and only then points the bootloader at
+// it. The new build is on trial until it reaches the API: ten minutes
+// without an accepted hello and it switches back to the previous slot by
+// itself. Nothing here runs on the main loop but the final reboot.
+
+bool TankCloud::ota_load_(OtaRecord *rec) {
+  nvs_handle_t h;
+  if (nvs_open("tank_cloud", NVS_READONLY, &h) != ESP_OK)
+    return false;
+  size_t len = sizeof(*rec);
+  esp_err_t err = nvs_get_blob(h, "ota", rec, &len);
+  nvs_close(h);
+  return err == ESP_OK && len == sizeof(*rec) && rec->magic == OTA_MAGIC && rec->id[sizeof(rec->id) - 1] == '\0' &&
+         rec->prev_label[sizeof(rec->prev_label) - 1] == '\0';
+}
+
+void TankCloud::ota_store_(const OtaRecord *rec) {
+  nvs_handle_t h;
+  if (nvs_open("tank_cloud", NVS_READWRITE, &h) != ESP_OK) {
+    ESP_LOGE(TAG, "Could not open NVS to record the firmware update");
+    return;
+  }
+  if (nvs_set_blob(h, "ota", rec, sizeof(*rec)) != ESP_OK || nvs_commit(h) != ESP_OK)
+    ESP_LOGE(TAG, "Could not record the firmware update in NVS");
+  nvs_close(h);
+}
+
+void TankCloud::ota_clear_() {
+  nvs_handle_t h;
+  if (nvs_open("tank_cloud", NVS_READWRITE, &h) != ESP_OK)
+    return;
+  nvs_erase_key(h, "ota");
+  nvs_commit(h);
+  nvs_close(h);
+}
+
+void TankCloud::queue_fw_result_(const char *id, const char *status, const char *error) {
+  memset(&this->fw_result_, 0, sizeof(this->fw_result_));
+  snprintf(this->fw_result_.id, sizeof(this->fw_result_.id), "%s", id);
+  snprintf(this->fw_result_.status, sizeof(this->fw_result_.status), "%s", status);
+  if (error != nullptr)
+    snprintf(this->fw_result_.error, sizeof(this->fw_result_.error), "%s", error);
+  this->fw_result_pending_ = true;
+  this->fw_result_clears_record_ = false;
+}
+
+void TankCloud::ota_boot_check_() {
+  OtaRecord rec;
+  if (!this->ota_load_(&rec))
+    return;
+  const esp_partition_t *running = esp_ota_get_running_partition();
+  const bool on_prev =
+      running != nullptr && strncmp(running->label, rec.prev_label, sizeof(rec.prev_label)) == 0;
+  if (rec.state == OTA_TRIAL && !on_prev) {
+    this->trial_ = true;
+    this->trial_started_ms_ = millis();
+    snprintf(this->trial_id_, sizeof(this->trial_id_), "%s", rec.id);
+    ESP_LOGW(TAG, "Running new firmware (update %s); it goes back to '%s' unless it reaches the API within %" PRIu32
+                  " min",
+             rec.id, rec.prev_label, TRIAL_MS / 60000);
+    return;
+  }
+  if (rec.state == OTA_TRIAL) {
+    // Set to boot the new slot, yet here we are on the old one: the new
+    // build failed to start and the bootloader (or safe mode) went back.
+    this->queue_fw_result_(rec.id, "rolled_back", "The new build did not start; the board went back to the old one");
+  } else {
+    this->queue_fw_result_(rec.id, "rolled_back",
+                           "The new build did not reach the API within 10 minutes; switched back to the old one");
+  }
+  ESP_LOGW(TAG, "Firmware update %s was rolled back", rec.id);
+  this->fw_result_clears_record_ = true;
+  snprintf(this->failed_offer_, sizeof(this->failed_offer_), "%s", rec.id);
+}
+
+void TankCloud::trial_check_() {
+  if (!this->trial_ || (millis() - this->trial_started_ms_) < TRIAL_MS)
+    return;
+  this->trial_ = false;
+  OtaRecord rec;
+  if (!this->ota_load_(&rec))
+    return;
+  const esp_partition_t *prev =
+      esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_ANY, rec.prev_label);
+  if (prev == nullptr) {
+    ESP_LOGE(TAG, "New firmware never reached the API, but slot '%s' is gone; keeping it", rec.prev_label);
+    this->ota_clear_();
+    return;
+  }
+  esp_err_t err = esp_ota_set_boot_partition(prev);
+  if (err != ESP_OK) {
+    ESP_LOGE(TAG, "New firmware never reached the API; switching back to '%s' failed: %s", rec.prev_label,
+             esp_err_to_name(err));
+    this->ota_clear_();
+    return;
+  }
+  rec.state = OTA_ROLLED_BACK;
+  this->ota_store_(&rec);
+  this->set_status_("new firmware never reached the API; rolling back");
+  this->reboot_pending_ = true;
+}
+
+void TankCloud::take_offer_() {
+  proto::FirmwareOffer o;
+  if (!proto::parse_firmware_offer(this->resp_buf_, this->resp_len_, &o))
+    return;
+  // Refused once this boot (bad checksum, wrong board): the server records
+  // that and stops offering it; never loop on it meanwhile.
+  if (o.present && this->failed_offer_[0] != '\0' && strcmp(o.id, this->failed_offer_) == 0)
+    o.present = false;
+  // A build on trial is not settled yet; nothing new on top of it.
+  if (o.present && this->trial_)
+    o.present = false;
+  if (o.present && (!this->offer_.present || strcmp(o.id, this->offer_.id) != 0))
+    ESP_LOGI(TAG, "Firmware update %s offered (%" PRIu32 " bytes)", o.id, o.size);
+  this->offer_ = o;
+}
+
+bool TankCloud::post_firmware_result_() {
+  char body[200];
+  if (proto::build_firmware_result(body, sizeof(body), this->fw_result_.status, this->fw_result_.error) == 0) {
+    this->fw_result_pending_ = false;
+    return true;
+  }
+  char path[96];
+  snprintf(path, sizeof(path), "/v1/device/firmware/%s/result", this->fw_result_.id);
+  int status = this->request_(HTTP_METHOD_POST, path, body, nullptr, 0, "", this->timeout_ms_);
+  if (status == 401) {
+    this->need_hello_ = true;
+    return false;
+  }
+  // 404/409/410: the server has moved on (cancelled, superseded, already
+  // recorded). Nothing to retry.
+  if ((status >= 200 && status < 300) || status == 404 || status == 409 || status == 410) {
+    ESP_LOGI(TAG, "Firmware update %s: reported '%s'", this->fw_result_.id, this->fw_result_.status);
+    this->fw_result_pending_ = false;
+    if (this->fw_result_clears_record_)
+      this->ota_clear_();
+    this->fw_result_clears_record_ = false;
+    return true;
+  }
+  this->fail_("firmware result", status);
+  return false;
+}
+
+bool TankCloud::install_firmware_() {
+  const proto::FirmwareOffer offer = this->offer_;
+  // The next reply offers it again if it is still wanted.
+  this->offer_.present = false;
+
+  auto refuse = [&](const char *fmt, ...) {
+    char err[128];
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(err, sizeof(err), fmt, args);
+    va_end(args);
+    ESP_LOGE(TAG, "Firmware update %s refused: %s", offer.id, err);
+    this->set_status_("firmware update refused: %.60s", err);
+    snprintf(this->failed_offer_, sizeof(this->failed_offer_), "%s", offer.id);
+    this->queue_fw_result_(offer.id, "failed", err);
+    return false;
+  };
+  auto interrupted = [&](const char *what) {
+    // The transfer, not the build: try again in a minute. The server gives
+    // up after three downloads.
+    this->offer_retry_ms_ = millis() + 60000;
+    this->set_status_("firmware download %s; retrying", what);
+    return false;
+  };
+
+  const esp_partition_t *running = esp_ota_get_running_partition();
+  const esp_partition_t *target = esp_ota_get_next_update_partition(nullptr);
+  if (running == nullptr || target == nullptr)
+    return refuse("this board has no second app slot");
+  if (offer.size > target->size)
+    return refuse("the build is %" PRIu32 " bytes; the slot holds %" PRIu32, offer.size,
+                  static_cast<uint32_t>(target->size));
+
+  ESP_LOGI(TAG, "Downloading firmware update %s (%" PRIu32 " bytes) into '%s'", offer.id, offer.size, target->label);
+  this->set_status_("downloading firmware");
+  char path[96];
+  snprintf(path, sizeof(path), "/v1/device/firmware/%s", offer.id);
+  snprintf(this->url_, sizeof(this->url_), "%s%s", this->base_url_, path);
+  esp_http_client_set_url(this->client_, this->url_);
+  esp_http_client_set_method(this->client_, HTTP_METHOD_GET);
+  esp_http_client_set_timeout_ms(this->client_, static_cast<int>(this->timeout_ms_));
+  esp_err_t err = esp_http_client_open(this->client_, 0);
+  if (err != ESP_OK) {
+    esp_http_client_close(this->client_);
+    this->conn_open_ = false;
+    return interrupted("could not connect");
+  }
+  this->conn_open_ = true;
+  const int64_t length = esp_http_client_fetch_headers(this->client_);
+  const int status = esp_http_client_get_status_code(this->client_);
+  if (status != 200) {
+    int got = esp_http_client_read_response(this->client_, this->resp_buf_, RESP_BUF);
+    this->resp_len_ = got > 0 ? static_cast<size_t>(got) : 0;
+    this->resp_buf_[this->resp_len_] = '\0';
+    this->drop_connection_();
+    if (status == 401) {
+      this->need_hello_ = true;
+      return false;
+    }
+    if (status == 404 || status == 409 || status == 410) {
+      ESP_LOGI(TAG, "Firmware update %s withdrawn by the server (HTTP %d)", offer.id, status);
+      this->set_status_("online");
+      return false;
+    }
+    this->fail_("firmware download", status);
+    return false;
+  }
+  if (length != static_cast<int64_t>(offer.size)) {
+    this->drop_connection_();
+    return refuse("the server sent %" PRId64 " bytes; the offer said %" PRIu32, length, offer.size);
+  }
+
+  esp_ota_handle_t ota = 0;
+  err = esp_ota_begin(target, OTA_WITH_SEQUENTIAL_WRITES, &ota);
+  if (err != ESP_OK) {
+    this->drop_connection_();
+    return refuse("could not open the app slot: %s", esp_err_to_name(err));
+  }
+  mbedtls_sha256_context sha;
+  mbedtls_sha256_init(&sha);
+  mbedtls_sha256_starts(&sha, 0);
+  uint32_t total = 0;
+  uint32_t shown_pct = 0;
+  err = ESP_OK;
+  while (total < offer.size) {
+    const int want = static_cast<int>(std::min<uint32_t>(RESP_BUF, offer.size - total));
+    const int n = esp_http_client_read(this->client_, this->resp_buf_, want);
+    if (n <= 0)
+      break;
+    mbedtls_sha256_update(&sha, reinterpret_cast<const unsigned char *>(this->resp_buf_), n);
+    err = esp_ota_write(ota, this->resp_buf_, n);
+    if (err != ESP_OK)
+      break;
+    total += static_cast<uint32_t>(n);
+    const uint32_t pct = static_cast<uint32_t>((static_cast<uint64_t>(total) * 100) / offer.size);
+    if (pct / 10 != shown_pct / 10) {
+      shown_pct = pct;
+      this->set_status_("downloading firmware: %" PRIu32 "%%", pct);
+    }
+  }
+  uint8_t digest[32];
+  mbedtls_sha256_finish(&sha, digest);
+  mbedtls_sha256_free(&sha);
+  if (err != ESP_OK) {
+    esp_ota_abort(ota);
+    this->drop_connection_();
+    return refuse("writing the app slot failed: %s", esp_err_to_name(err));
+  }
+  if (total != offer.size) {
+    esp_ota_abort(ota);
+    this->drop_connection_();
+    ESP_LOGW(TAG, "Firmware download stopped at %" PRIu32 " of %" PRIu32 " bytes", total, offer.size);
+    return interrupted("interrupted");
+  }
+  if (!esp_http_client_is_persistent_connection(this->client_))
+    this->drop_connection_();
+
+  char hex[65];
+  proto::hex_encode(digest, sizeof(digest), hex);
+  if (strcmp(hex, offer.sha256) != 0) {
+    esp_ota_abort(ota);
+    return refuse("sha256 mismatch: got %.16s..., expected %.16s...", hex, offer.sha256);
+  }
+  // Verifies the image itself: headers, segments, its own appended hash.
+  err = esp_ota_end(ota);
+  if (err != ESP_OK)
+    return refuse("not a valid app image: %s", esp_err_to_name(err));
+  esp_app_desc_t desc;
+  const esp_app_desc_t *mine = esp_app_get_description();
+  if (esp_ota_get_partition_description(target, &desc) != ESP_OK)
+    return refuse("the new image has no app description");
+  if (strncmp(desc.project_name, mine->project_name, sizeof(desc.project_name)) != 0)
+    return refuse("built for '%.31s', this board is '%.31s'", desc.project_name, mine->project_name);
+
+  OtaRecord rec{};
+  rec.magic = OTA_MAGIC;
+  rec.state = OTA_TRIAL;
+  snprintf(rec.id, sizeof(rec.id), "%s", offer.id);
+  snprintf(rec.prev_label, sizeof(rec.prev_label), "%s", running->label);
+  this->ota_store_(&rec);
+  err = esp_ota_set_boot_partition(target);
+  if (err != ESP_OK) {
+    this->ota_clear_();
+    return refuse("could not select the new slot: %s", esp_err_to_name(err));
+  }
+
+  ESP_LOGW(TAG, "Firmware update %s verified (sha256 %.16s..., '%.31s' %.31s); restarting into '%s'", offer.id, hex,
+           desc.project_name, desc.version, target->label);
+  this->set_status_("restarting into new firmware");
+  // Best effort: if this report is lost, the new build's hello says the
+  // same thing (the server matches its app_elf_sha256).
+  this->queue_fw_result_(offer.id, "flashed", nullptr);
+  this->post_firmware_result_();
+  this->fw_result_pending_ = false;
+  this->reboot_pending_ = true;
+  return true;
 }
 
 }  // namespace tank_cloud

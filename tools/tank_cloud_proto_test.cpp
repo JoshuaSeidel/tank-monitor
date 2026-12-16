@@ -275,6 +275,39 @@ int main() {
     expect_eq(std::string(buf, n), R"({"ok":false,"error":"value 90 out of range [68, 84]"})", "error result");
   }
 
+  // ---- firmware offers ----
+  {
+    const std::string sha(64, 'a');
+    FirmwareOffer o;
+    std::string r = R"({"commands_pending":0,"firmware":{"id":"fw_1","size":1500000,"sha256":")" + sha + R"("}})";
+    expect(parse_firmware_offer(r.data(), r.size(), &o), "offer reply parses");
+    expect(o.present && strcmp(o.id, "fw_1") == 0 && o.size == 1500000 && sha == o.sha256, "offer fields");
+    const char *none = R"({"commands_pending":0,"firmware":null})";
+    expect(parse_firmware_offer(none, strlen(none), &o) && !o.present, "null offer");
+    const char *absent = R"({"commands_pending":0})";
+    expect(parse_firmware_offer(absent, strlen(absent), &o) && !o.present, "no offer (old server)");
+    std::string upper = R"({"firmware":{"id":"fw_1","size":10,"sha256":")" + std::string(64, 'A') + R"("}})";
+    expect(parse_firmware_offer(upper.data(), upper.size(), &o) && !o.present, "uppercase sha refused");
+    std::string bad_id = R"({"firmware":{"id":"../x","size":10,"sha256":")" + sha + R"("}})";
+    expect(parse_firmware_offer(bad_id.data(), bad_id.size(), &o) && !o.present, "path in id refused");
+    std::string zero = R"({"firmware":{"id":"fw_1","size":0,"sha256":")" + sha + R"("}})";
+    expect(parse_firmware_offer(zero.data(), zero.size(), &o) && !o.present, "zero size refused");
+    std::string huge = R"({"firmware":{"id":"fw_1","size":99999999,"sha256":")" + sha + R"("}})";
+    expect(parse_firmware_offer(huge.data(), huge.size(), &o) && !o.present, "oversize refused");
+    expect(!parse_firmware_offer("nope", 4, &o), "non-JSON reply");
+
+    char buf[200];
+    size_t n = build_firmware_result(buf, sizeof(buf), "flashed", nullptr);
+    expect_eq(std::string(buf, n), R"({"status":"flashed"})", "flashed result");
+    n = build_firmware_result(buf, sizeof(buf), "failed", "sha256 mismatch");
+    expect_eq(std::string(buf, n), R"({"status":"failed","error":"sha256 mismatch"})", "failed result");
+
+    const uint8_t bytes[3] = {0x00, 0xAB, 0xF1};
+    char hex[7];
+    hex_encode(bytes, 3, hex);
+    expect_eq(hex, "00abf1", "hex_encode");
+  }
+
   if (failures == 0)
     printf("all tank_cloud protocol tests passed\n");
   return failures == 0 ? 0 : 1;

@@ -3,6 +3,7 @@
 substitutions:
   device_name: tank-monitor-15-gallon
   friendly_name: Tank Monitor 15 Gallon
+  tank_cloud_key: "local-test-not-a-key"
 
 packages:
   base: !include packages/base.yaml
@@ -14,5 +15,13 @@ packages:
   board: !include boards/xiao-esp32s3-15g.yaml
   layout: !include packages/layout_15g.yaml
   co2: !include packages/co2_bubbler.yaml
+  cloud: !include packages/tank_cloud.yaml
   standalone: !include packages/standalone.yaml
 
+
+# tank_cloud from the working tree, not from main.
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [tank_cloud]

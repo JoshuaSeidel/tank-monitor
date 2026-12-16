@@ -4,6 +4,7 @@ substitutions:
   device_name: tank-monitor-15g
   friendly_name: Tank Monitor 15G Panel
   s3_ble_mac: "E0:72:A1:F7:D6:4E"
+  tank_cloud_key: "local-test-not-a-key"
 
 packages:
   base: !include packages/base.yaml
@@ -12,4 +13,12 @@ packages:
   board: !include boards/waveshare-esp32s3-lcd-43.yaml
   layout: !include packages/layout_15g.yaml
   sd: !include packages/sd_archive_panel.yaml
+  cloud: !include packages/tank_cloud.yaml
   standalone: !include packages/standalone.yaml
+
+# tank_cloud from the working tree, not from main.
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [tank_cloud]

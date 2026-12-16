@@ -122,6 +122,29 @@ class TankCloud : public Component {
   void set_status_(const char *fmt, ...) __attribute__((format(printf, 2, 3)));
   void log_heap_(const char *when);
   static size_t hello_item_(TankCloud *self, size_t i, char *buf, size_t n);
+
+  // ---- remote firmware (docs/device-protocol.md, "Firmware") ----
+  // What a flash left behind in NVS, read once when the task starts.
+  struct OtaRecord {
+    uint32_t magic;
+    uint8_t state;  // OTA_TRIAL or OTA_ROLLED_BACK
+    char id[48];
+    char prev_label[17];
+  };
+  static constexpr uint32_t OTA_MAGIC = 0x544B4F31;  // "TKO1"
+  static constexpr uint8_t OTA_TRIAL = 1;
+  static constexpr uint8_t OTA_ROLLED_BACK = 2;
+  // How long a new build has to reach the API before it is rolled back.
+  static constexpr uint32_t TRIAL_MS = 10 * 60 * 1000;
+  void ota_boot_check_();
+  bool ota_load_(OtaRecord *rec);
+  void ota_store_(const OtaRecord *rec);
+  void ota_clear_();
+  void take_offer_();
+  bool install_firmware_();
+  bool post_firmware_result_();
+  void trial_check_();
+  void queue_fw_result_(const char *id, const char *status, const char *error);
   static size_t state_item_(TankCloud *self, size_t i, char *buf, size_t n);
   size_t key_of_(const Slot &s, char *buf, size_t n) const;
 
@@ -141,6 +164,9 @@ class TankCloud : public Component {
   sensor::Sensor *failures_sensor_{nullptr};
   sensor::Sensor *stack_free_sensor_{nullptr};
 #endif
+
+  // Set by the task once a new build is in place; loop() reboots.
+  std::atomic<bool> reboot_pending_{false};
 
   // shared, under state_mutex_
   SemaphoreHandle_t state_mutex_{nullptr};
@@ -163,6 +189,22 @@ class TankCloud : public Component {
   std::atomic<uint32_t> stack_free_{0};
   uint32_t published_failures_{UINT32_MAX};
   uint32_t published_stack_free_{0};
+
+  // task only: remote firmware
+  proto::FirmwareOffer offer_{};
+  char failed_offer_[48]{};      // an offer this boot already refused; not retried
+  uint32_t offer_retry_ms_{0};   // after a dropped download, wait before the next try
+  bool trial_{false};            // running a new build that has not reached the API yet
+  uint32_t trial_started_ms_{0};
+  char trial_id_[48]{};
+  struct FwResult {
+    char id[48];
+    char status[16];
+    char error[128];
+  };
+  bool fw_result_pending_{false};
+  bool fw_result_clears_record_{false};
+  FwResult fw_result_{};
 
   // task only
   esp_http_client_handle_t client_{nullptr};

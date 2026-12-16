@@ -29,6 +29,12 @@
 substitutions:
   device_name: tank-monitor-15-gallon
   friendly_name: Tank Monitor 15 Gallon
+  # This board's own key for the Tank Monitor API (packages/tank_cloud.yaml):
+  # Kaiden's account -> 15 gal tank -> Devices -> Add device shows it once.
+  # Add it to secrets.yaml (the ESPHome dashboard's copy too). With it the
+  # tank shows up in the app, and firmware updates can be sent from the
+  # app instead of uploaded on the web page at his house.
+  tank_cloud_key: !secret tank_cloud_key_15_gallon
 
 packages:
   tank_monitor:
@@ -50,6 +56,10 @@ packages:
       # CO2 solenoid and bubbler schedule, on the device. Ships with the
       # CO2 schedule OFF -- turn it on from the web page.
       - packages/co2_bubbler.yaml
+      # Straight to the Tank Monitor API over HTTPS: the app, history on the
+      # server, and remote firmware updates. Nothing on the tank depends on
+      # it -- with the API or the internet down it regulates as before.
+      - packages/tank_cloud.yaml
       # LAST: removes MQTT and sets Kaiden's Wi-Fi.
       - packages/standalone.yaml
     # refresh defaults to 1d, which would silently build yesterday's config.

@@ -433,6 +433,81 @@ inline size_t build_result(char *buf, size_t n, bool ok, const char *error) {
   return serializeJson(doc, buf, n);
 }
 
+// ---------------------------------------------------------- firmware
+
+// The server's offer of a new build, from the hello or states reply:
+// "firmware": {"id": "...", "size": N, "sha256": "<64 hex>"} or null.
+struct FirmwareOffer {
+  bool present;
+  char id[48];
+  uint32_t size;
+  char sha256[65];
+};
+
+// The largest app image any board here can hold (the 8 MB parts' 3.93 MB
+// slot); anything bigger is a server bug, not a build.
+static constexpr uint32_t MAX_FIRMWARE_SIZE = 8u * 1024u * 1024u;
+
+inline bool is_hex64(const char *s) {
+  size_t i = 0;
+  for (; s[i] != '\0'; i++) {
+    const char c = s[i];
+    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
+      return false;
+  }
+  return i == 64;
+}
+
+// Reads "firmware" from a hello or states reply. An absent, null or
+// malformed offer leaves out->present false; returns false only when the
+// reply itself is not JSON.
+inline bool parse_firmware_offer(const char *json, size_t len, FirmwareOffer *out) {
+  memset(out, 0, sizeof(*out));
+  JsonDocument doc;
+  if (deserializeJson(doc, json, len) != DeserializationError::Ok)
+    return false;
+  const JsonObject fw = doc["firmware"].as<JsonObject>();
+  if (fw.isNull())
+    return true;
+  const char *id = fw["id"] | "";
+  const char *sha = fw["sha256"] | "";
+  const JsonVariant size = fw["size"];
+  if (id[0] == '\0' || strlen(id) >= sizeof(out->id) || !url_safe(id))
+    return true;
+  if (!is_hex64(sha))
+    return true;
+  if (!size.is<uint32_t>())
+    return true;
+  const uint32_t sz = size.as<uint32_t>();
+  if (sz == 0 || sz > MAX_FIRMWARE_SIZE)
+    return true;
+  snprintf(out->id, sizeof(out->id), "%s", id);
+  snprintf(out->sha256, sizeof(out->sha256), "%s", sha);
+  out->size = sz;
+  out->present = true;
+  return true;
+}
+
+// {"status":"flashed"} / {"status":"failed","error":"..."}
+inline size_t build_firmware_result(char *buf, size_t n, const char *status, const char *error) {
+  JsonDocument doc;
+  doc["status"] = status;
+  if (error != nullptr && error[0] != '\0')
+    doc["error"] = error;
+  if (doc.overflowed() || measureJson(doc) >= n)
+    return 0;
+  return serializeJson(doc, buf, n);
+}
+
+inline void hex_encode(const uint8_t *in, size_t n, char *out) {
+  static const char *const digits = "0123456789abcdef";
+  for (size_t i = 0; i < n; i++) {
+    out[2 * i] = digits[in[i] >> 4];
+    out[2 * i + 1] = digits[in[i] & 0xF];
+  }
+  out[2 * n] = '\0';
+}
+
 }  // namespace proto
 }  // namespace tank_cloud
 }  // namespace esphome
