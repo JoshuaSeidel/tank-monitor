@@ -11,6 +11,15 @@
 namespace esphome {
 namespace ble_link_guard {
 
+// ESPHome 2026.8 removed ESP32BLE::advertising_refresh(); advertising_start()
+// now re-applies the advertising data and starts it. Pick whichever the
+// installed ESPHome has, so this builds on the dashboard's version either side
+// of that change (the 75 gal failed to build on 2026.8.2 without this).
+template<typename B> static auto refresh_advertising(B *ble, int) -> decltype(ble->advertising_refresh(), void()) {
+  ble->advertising_refresh();
+}
+template<typename B> static void refresh_advertising(B *ble, long) { ble->advertising_start(); }
+
 static const char *const TAG = "ble_link_guard";
 
 // How long a start request is given to report back before another is sent,
@@ -247,9 +256,9 @@ void BLELinkGuard::loop() {
   this->resume_expected_ = false;
   this->last_attempt_ms_ = now;
   this->next_reassert_ms_ = now + this->reassert_interval_ms_;
-  // Stop + reconfigure + start through ESPHome's own reference-counted path,
-  // so the server's advertising request stays the one in force.
-  ble->advertising_refresh();
+  // Stop + reconfigure + start through ESPHome's own path, so the server's
+  // advertising request stays the one in force.
+  refresh_advertising(ble, 0);
 }
 
 void BLELinkGuard::dump_config() {

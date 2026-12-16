@@ -2,7 +2,6 @@
 
 #include "esphome/components/network/util.h"
 #include "esphome/core/application.h"
-#include "esphome/core/controller_registry.h"
 #include "esphome/core/hal.h"
 #include "esphome/core/helpers.h"
 #include "esphome/core/log.h"
@@ -34,10 +33,12 @@ void TankCloud::add_slot_(EntityBase *e, Comp comp) {
   if (e->is_internal())
     return;  // never exported, exactly as MQTT leaves them out
   if (this->slots_.size() >= MAX_ENTITIES) {
-    ESP_LOGW(TAG, "More than %u entities; '%s' is not exported", (unsigned) MAX_ENTITIES, e->get_name().c_str());
+    ESP_LOGW(TAG, "More than %u entities; '%s' is not exported", (unsigned) MAX_ENTITIES,
+             LOG_STR_ARG(e->get_log_name()));
     return;
   }
   Slot s{};
+  s.owner = this;
   s.entity = e;
   s.comp = comp;
   s.text_idx = -1;
@@ -48,14 +49,53 @@ void TankCloud::add_slot_(EntityBase *e, Comp comp) {
   this->slots_.push_back(s);
 }
 
-int TankCloud::find_slot_(const EntityBase *e) const {
-  auto it = std::lower_bound(this->index_.begin(), this->index_.end(), e,
-                             [](const std::pair<const EntityBase *, uint16_t> &a, const EntityBase *b) {
-                               return a.first < b;
-                             });
-  if (it == this->index_.end() || it->first != e)
-    return -1;
-  return it->second;
+// One state callback per exported entity, registered with the entity's own
+// add_on_state_callback(). Every platform here fires it after the new state
+// is stored, on the main loop. The callback ignores its arguments (their
+// types differ per platform and per ESPHome release) and re-reads the
+// entity, so the slot always holds what the entity itself now says.
+//
+// Not ESPHome's ControllerRegistry: its contract changed in 2026.11 (a
+// registered controller must implement on_*_update for every entity type in
+// the build, light, climate and text included), and an external component
+// cannot keep up with that list release by release. A Slot pointer is one
+// word, so ESPHome stores each of these inline: 8 bytes an entity, no heap.
+void TankCloud::subscribe_(Slot *s) {
+  auto cb = [s](auto &&...) { s->owner->capture_(*s); };
+  switch (s->comp) {
+#ifdef USE_SENSOR
+    case Comp::SENSOR:
+      static_cast<sensor::Sensor *>(s->entity)->add_on_state_callback(cb);
+      break;
+#endif
+#ifdef USE_BINARY_SENSOR
+    case Comp::BINARY_SENSOR:
+      static_cast<binary_sensor::BinarySensor *>(s->entity)->add_on_state_callback(cb);
+      break;
+#endif
+#ifdef USE_SWITCH
+    case Comp::SWITCH:
+      static_cast<switch_::Switch *>(s->entity)->add_on_state_callback(cb);
+      break;
+#endif
+#ifdef USE_NUMBER
+    case Comp::NUMBER:
+      static_cast<number::Number *>(s->entity)->add_on_state_callback(cb);
+      break;
+#endif
+#ifdef USE_SELECT
+    case Comp::SELECT:
+      static_cast<select::Select *>(s->entity)->add_on_state_callback(cb);
+      break;
+#endif
+#ifdef USE_TEXT_SENSOR
+    case Comp::TEXT_SENSOR:
+      static_cast<text_sensor::TextSensor *>(s->entity)->add_on_state_callback(cb);
+      break;
+#endif
+    default:
+      break;  // buttons have no state
+  }
 }
 
 void TankCloud::setup() {
@@ -100,11 +140,6 @@ void TankCloud::setup() {
     this->add_slot_(obj, Comp::TEXT_SENSOR);
 #endif
 
-  this->index_.reserve(this->slots_.size());
-  for (size_t i = 0; i < this->slots_.size(); i++)
-    this->index_.emplace_back(this->slots_[i].entity, static_cast<uint16_t>(i));
-  std::sort(this->index_.begin(), this->index_.end());
-
   // Everything as it stands now, all dirty: the first states post after the
   // hello carries the full set.
   for (auto &s : this->slots_) {
@@ -113,7 +148,10 @@ void TankCloud::setup() {
   }
   this->any_dirty_ = true;
 
-  ControllerRegistry::register_controller(this);
+  // slots_ never grows past this point, so the Slot pointers stay valid.
+  this->slots_.shrink_to_fit();
+  for (auto &s : this->slots_)
+    this->subscribe_(&s);
 
   // Pinned to core 0 on dual-core chips: ESPHome's loop runs on core 1, so a
   // TLS handshake (a few hundred ms of big-number maths) never competes with
@@ -198,10 +236,7 @@ void TankCloud::read_entity_(Slot &s) {
   }
 }
 
-void TankCloud::capture_(const EntityBase *e) {
-  int idx = this->find_slot_(e);
-  if (idx < 0)
-    return;
+void TankCloud::capture_(Slot &s) {
   // Zero wait. The task holds this mutex only to copy values (no I/O), so a
   // collision is rare; when it happens the update is not lost, just re-read
   // on the next loop() through missed_.
@@ -209,31 +244,11 @@ void TankCloud::capture_(const EntityBase *e) {
     this->missed_ = true;
     return;
   }
-  Slot &s = this->slots_[idx];
   this->read_entity_(s);
   s.flags |= F_DIRTY;
   xSemaphoreGive(this->state_mutex_);
   this->any_dirty_ = true;
 }
-
-#ifdef USE_SENSOR
-void TankCloud::on_sensor_update(sensor::Sensor *obj) { this->capture_(obj); }
-#endif
-#ifdef USE_BINARY_SENSOR
-void TankCloud::on_binary_sensor_update(binary_sensor::BinarySensor *obj) { this->capture_(obj); }
-#endif
-#ifdef USE_SWITCH
-void TankCloud::on_switch_update(switch_::Switch *obj) { this->capture_(obj); }
-#endif
-#ifdef USE_NUMBER
-void TankCloud::on_number_update(number::Number *obj) { this->capture_(obj); }
-#endif
-#ifdef USE_SELECT
-void TankCloud::on_select_update(select::Select *obj) { this->capture_(obj); }
-#endif
-#ifdef USE_TEXT_SENSOR
-void TankCloud::on_text_sensor_update(text_sensor::TextSensor *obj) { this->capture_(obj); }
-#endif
 
 void TankCloud::loop() {
   this->net_up_ = network::is_connected();
@@ -587,12 +602,16 @@ size_t TankCloud::hello_item_(TankCloud *self, size_t i, char *buf, size_t n) {
   StringRef oid = e->get_object_id_to(oid_buf);
   m.key = key;
   m.comp = s.comp;
-  m.name = e->get_name().c_str();
+  char name_buf[ENTITY_NAME_BUF_SIZE];
+  const char *name = e->get_name_to(name_buf).c_str();
+  m.name = name;
   m.object_id = oid.c_str();
-  // The name hash is ESPHome's own fnv1_hash over the same string MQTT
-  // hashes (MQTTComponent::friendly_name_() == entity->get_name()).
+  // The name hash is ESPHome's own fnv1_hash over the same string, fetched
+  // the same way, that MQTT hashes: mqtt_component.cpp send_discovery_()
+  // does fnv1_hash(get_entity()->get_name_to(name_buf).c_str()) in 2026.11
+  // and 2026.12.
   if (proto::format_unique_id(uid, sizeof(uid), self->mac_unique_ids_, self->mac12_, s.comp, oid.c_str(),
-                              fnv1_hash(e->get_name().c_str())) > 0)
+                              fnv1_hash(name)) > 0)
     m.unique_id = uid;
   StringRef uom = e->get_unit_of_measurement_ref();
   m.unit = uom.c_str();

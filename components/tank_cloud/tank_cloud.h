@@ -1,9 +1,9 @@
 #pragma once
 
 #include "esphome/core/component.h"
-#include "esphome/core/controller.h"
 #include "esphome/core/defines.h"
 #include "esphome/core/entity_base.h"
+#include "esphome/core/entity_includes.h"
 
 #ifdef USE_SENSOR
 #include "esphome/components/sensor/sensor.h"
@@ -32,7 +32,7 @@ namespace tank_cloud {
 // the heaters -- only ever (a) copies a changed value into a slot under a
 // mutex it never waits for, and (b) runs commands the task has already
 // fetched and parsed, through the same entity calls MQTT would make.
-class TankCloud : public Component, public Controller {
+class TankCloud : public Component {
  public:
   void set_base_url(const char *url) { this->base_url_ = url; }
   void set_device_key(const char *key) { this->device_key_ = key; }
@@ -57,33 +57,15 @@ class TankCloud : public Component, public Controller {
   // sees them all and their restored states.
   float get_setup_priority() const override { return setup_priority::LATE; }
 
-  // Controller callbacks: ESPHome calls these on the main loop for every
-  // entity's state publish (core/controller_registry.h). Cheap by design.
-#ifdef USE_SENSOR
-  void on_sensor_update(sensor::Sensor *obj) override;
-#endif
-#ifdef USE_BINARY_SENSOR
-  void on_binary_sensor_update(binary_sensor::BinarySensor *obj) override;
-#endif
-#ifdef USE_SWITCH
-  void on_switch_update(switch_::Switch *obj) override;
-#endif
-#ifdef USE_NUMBER
-  void on_number_update(number::Number *obj) override;
-#endif
-#ifdef USE_SELECT
-  void on_select_update(select::Select *obj) override;
-#endif
-#ifdef USE_TEXT_SENSOR
-  void on_text_sensor_update(text_sensor::TextSensor *obj) override;
-#endif
-
  protected:
   using Comp = proto::Comp;
 
   // One per exported entity, fixed at setup. The value half is written on
   // the main loop and read by the task, both under state_mutex_.
   struct Slot {
+    // The state callback captures only a Slot pointer, so it fits ESPHome's
+    // inline callback storage (one pointer, no heap); the owner rides here.
+    TankCloud *owner;
     EntityBase *entity;
     float num;         // sensor / number value, select active index
     int16_t text_idx;  // text sensors: index into text_vals_, else -1
@@ -109,11 +91,11 @@ class TankCloud : public Component, public Controller {
 
   // ---- main loop side ----
   void add_slot_(EntityBase *e, Comp comp);
-  int find_slot_(const EntityBase *e) const;
-  // Copies e's current state into its slot and marks it dirty. Never waits
-  // for the mutex: if the task holds it, the update is remembered in
-  // missed_ and every slot is re-read on the next loop().
-  void capture_(const EntityBase *e);
+  void subscribe_(Slot *s);
+  // Copies the entity's current state into its slot and marks it dirty.
+  // Never waits for the mutex: if the task holds it, the update is
+  // remembered in missed_ and every slot is re-read on the next loop().
+  void capture_(Slot &s);
   void read_entity_(Slot &s);
   void execute_(const proto::Command &cmd, Result &res);
   void publish_diagnostics_();
@@ -163,8 +145,6 @@ class TankCloud : public Component, public Controller {
   // shared, under state_mutex_
   SemaphoreHandle_t state_mutex_{nullptr};
   std::vector<Slot> slots_;
-  // Sorted (entity, slot index) for the callbacks' lookup.
-  std::vector<std::pair<const EntityBase *, uint16_t>> index_;
   std::vector<std::string> text_vals_;
   std::atomic<bool> missed_{false};
   std::atomic<bool> net_up_{false};

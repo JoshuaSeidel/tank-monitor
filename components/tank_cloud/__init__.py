@@ -44,7 +44,7 @@ while states are flowing, commands are picked up from the commands_pending
 count every states reply carries, within one batch interval.
 
 Unique ids, reproduced from esphome/components/mqtt/mqtt_component.cpp
-(send_discovery_, ESPHome 2026.8.2):
+(send_discovery_, identical in ESPHome 2026.11.3 and 2026.12.0):
   mac:    "<mac, lowercase, no separators>-<type>-<fnv1_hash(name) %08x>"
   legacy: "ESP<type><object_id>"
 <type> is the MQTT component type -- which for a TEXT SENSOR is "sensor",
@@ -67,7 +67,6 @@ from esphome.const import (
     STATE_CLASS_MEASUREMENT,
     UNIT_BYTES,
 )
-from esphome.core import CORE
 import esphome.final_validate as fv
 
 CODEOWNERS = ["@JoshuaSeidel"]
@@ -164,6 +163,11 @@ CONFIG_SCHEMA = cv.All(
     # esp_http_client and the FreeRTOS task model are ESP-IDF's. Every board
     # in this repo builds with esp-idf.
     cv.only_with_framework(Framework.ESP_IDF),
+    # Built against the 2026.11 entity and mbedTLS APIs (get_name_to,
+    # request_http_client, require_certificate_bundle); older releases lack
+    # them, and the unique_id reproduction was checked against 2026.11.3
+    # and 2026.12.0 (see the module docstring).
+    cv.require_esphome_version(2026, 11, 0),
 )
 
 
@@ -207,17 +211,15 @@ async def to_code(config):
         s = await sensor.new_sensor(config[CONF_STACK_FREE])
         cg.add(var.set_stack_free_sensor(s))
 
-    # State changes arrive through ESPHome's ControllerRegistry (one virtual
-    # call per publish) rather than a std::function per entity.
-    CORE.register_controller()
-
-    # ESPHome leaves the IDF HTTP client out of the build unless asked.
-    esp32.include_builtin_idf_component("esp_http_client")
+    # ESPHome builds neither the IDF HTTP client nor the TLS stack unless a
+    # component asks (2026.11+). request_http_client() pulls in both, since
+    # esp_http_client links esp-tls even for plain http://.
+    esp32.request_http_client()
     if config[CONF_URL].startswith("https://"):
         esp32.add_idf_sdkconfig_option("CONFIG_ESP_HTTP_CLIENT_ENABLE_HTTPS", True)
-        # Mozilla's common-CA bundle: covers Let's Encrypt and ZeroSSL, the
-        # two CAs SWAG issues from.
-        esp32.add_idf_sdkconfig_option("CONFIG_MBEDTLS_CERTIFICATE_BUNDLE", True)
+        # Mozilla's common-CA bundle (off by default since 2026.11): covers
+        # Let's Encrypt and ZeroSSL, the two CAs SWAG issues from.
+        esp32.require_certificate_bundle()
         # Let's Encrypt's ECDSA chain (E5-E9 intermediates) signs with
-        # SHA-384, which ESPHome strips from mbedTLS by default on IDF 6.
+        # SHA-384, which ESPHome strips from mbedTLS unless asked.
         esp32.require_mbedtls_sha512()

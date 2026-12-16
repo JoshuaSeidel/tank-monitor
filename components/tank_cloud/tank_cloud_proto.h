@@ -71,11 +71,11 @@ inline bool split_key(const char *key, Comp *comp, const char **object_id) {
 // sensor in Home Assistant with a _2 suffix.
 inline const char *mqtt_comp_type(Comp c) { return c == Comp::TEXT_SENSOR ? "sensor" : comp_name(c); }
 
-// esphome/components/mqtt/mqtt_component.cpp, send_discovery_() (ESPHome
-// 2026.8.2), reproduced field for field:
+// esphome/components/mqtt/mqtt_component.cpp, send_discovery_() --
+// identical in ESPHome 2026.11.3 and 2026.12.0 -- reproduced field for field:
 //   mac generator:    "<mac, 12 lowercase hex, no separators>-<type>-<%08x fnv1_hash(entity name)>"
 //   legacy generator: "ESP<type><object_id>"
-// name_hash is esphome::fnv1_hash(entity->get_name()) -- computed on the
+// name_hash is esphome::fnv1_hash(entity->get_name_to(buf)) -- computed on the
 // device by ESPHome's own function, so it cannot drift from what MQTT sent.
 inline size_t format_unique_id(char *buf, size_t n, bool mac_generator, const char *mac12, Comp c,
                                const char *object_id, uint32_t name_hash) {
