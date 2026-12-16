@@ -10,6 +10,9 @@
 substitutions:
   device_name: tank-monitor-aio-test
   friendly_name: Tank Monitor AIO TEST
+  # Not a real key. A stray flash of this harness reaches the API, is refused
+  # (401) and backs off; it cannot pose as the live device.
+  tank_cloud_key: "local-test-not-a-key"
 packages:
   base: !include packages/base.yaml
   webui: !include packages/webui.yaml
@@ -17,6 +20,7 @@ packages:
   sensors: !include packages/sensors.yaml
   ph: !include packages/ph.yaml
   ble: !include packages/ble_link_v3.yaml
+  cloud: !include packages/tank_cloud.yaml
   board: !include boards/allinone-freenove.yaml
 
 # The component from the working tree, not from main.
@@ -24,4 +28,4 @@ external_components:
   - source:
       type: local
       path: components
-    components: [tank_controller, time_proportioning, ble_link_guard, crash_report]
+    components: [tank_controller, time_proportioning, ble_link_guard, crash_report, tank_cloud]

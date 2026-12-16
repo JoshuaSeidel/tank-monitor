@@ -7,6 +7,9 @@
 substitutions:
   device_name: tank-monitor-nano-aio-test
   friendly_name: Tank Monitor Nano AIO TEST
+  # Not a real key. A stray flash of this harness reaches the API, is refused
+  # (401) and backs off; it cannot pose as the live device.
+  tank_cloud_key: "local-test-not-a-key"
   fluval_mac: "C6:E2:28:EF:62:84"
   fluval_latitude: "39.8"
   fluval_longitude: "-76.7"
@@ -24,6 +27,7 @@ packages:
   ph: !include packages/ph.yaml
   ble: !include packages/ble_link.yaml
   fluval: !include packages/fluval_light.yaml
+  cloud: !include packages/tank_cloud.yaml
   board: !include boards/allinone-freenove-nano.yaml
 
 # The components from the working tree, not from main.
@@ -31,4 +35,4 @@ external_components:
   - source:
       type: local
       path: components
-    components: [tank_controller, time_proportioning, fluval_light]
+    components: [tank_controller, time_proportioning, fluval_light, tank_cloud]

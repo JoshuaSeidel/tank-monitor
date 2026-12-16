@@ -18,6 +18,10 @@ substitutions:
   # and MQTT topics (water-flow-ro/...) derive from it.
   device_name: water-flow-ro
   friendly_name: Water Flow RO
+  # This board's own key for the Tank Monitor API (packages/tank_cloud.yaml).
+  # Issued by the server when the device is registered; add it to
+  # secrets.yaml under this name.
+  tank_cloud_key: !secret tank_cloud_key_water_flow_ro
 
 packages:
   water_flow:
@@ -27,6 +31,9 @@ packages:
       - packages/base.yaml
       - water-flow/packages/flow_meter.yaml
       - water-flow/packages/ro_fill.yaml
+      # Straight to the Tank Monitor API, alongside MQTT until cutover
+      # phase 2 -- see the package for the order.
+      - packages/tank_cloud.yaml
       - water-flow/boards/esp32-lite.yaml
     # refresh defaults to 1d, which would silently build yesterday's config.
     refresh: 0s

@@ -74,6 +74,11 @@ substitutions:
   light_latitude: "39.8"
   light_longitude: "-76.7"
 
+  # This board's own key for the Tank Monitor API (packages/tank_cloud.yaml).
+  # Issued by the server when the device is registered; add it to
+  # secrets.yaml under this name.
+  tank_cloud_key: !secret tank_cloud_key_75_gallon
+
 packages:
   tank_monitor:
     url: https://github.com/JoshuaSeidel/tank-monitor
@@ -86,6 +91,9 @@ packages:
       - packages/ph.yaml
       # BLE v3 to the panel, and NEVER espnow_link.yaml alongside it.
       - packages/ble_link_v3.yaml
+      # Straight to the Tank Monitor API, alongside MQTT until cutover
+      # phase 2 -- see the package for the order.
+      - packages/tank_cloud.yaml
       # Pulls in packages/spectral.yaml and packages/light_wrgb2.yaml
       # itself -- do not list either here too.
       - boards/allinone-freenove.yaml

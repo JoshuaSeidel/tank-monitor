@@ -112,6 +112,11 @@ substitutions:
   # Warm shift at low sun, matching the 75 gal's Dawn Warmth 100.
   fluval_dawn_warmth: "100"
 
+  # This board's own key for the Tank Monitor API (packages/tank_cloud.yaml).
+  # Issued by the server when the device is registered; add it to
+  # secrets.yaml under this name.
+  tank_cloud_key: !secret tank_cloud_key_nano
+
 packages:
   tank_monitor:
     url: https://github.com/JoshuaSeidel/tank-monitor
@@ -127,6 +132,10 @@ packages:
       # The Fluval bridge. Drop these two lines to fall back to the
       # standalone WROOM-32 light bridge -- see the risk note above.
       - packages/fluval_light.yaml
+      # Straight to the Tank Monitor API, alongside MQTT until cutover
+      # phase 2 -- see the package for the order. One more TLS session on a
+      # board already running two BLE roles: watch Heap Max Block.
+      - packages/tank_cloud.yaml
       - boards/allinone-freenove-nano.yaml
     # refresh defaults to 1d, which would silently build yesterday's config.
     refresh: 0s

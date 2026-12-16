@@ -1,0 +1,81 @@
+# The device talks to the Tank Monitor API directly (components/tank_cloud).
+#
+# "mqtt is not private facing, ideally the controllers need to talk
+# directly to the API." The broker carried every reading and every command
+# in the clear on the LAN, and only Home Assistant could make sense of it.
+# Now the board speaks HTTPS to the API with its own key, and the API -- if
+# Home Assistant is wanted at all -- feeds it over MQTT on the server side,
+# with the same unique_ids this board's MQTT discovery uses, so no Home
+# Assistant entity id moves. The board does not send both.
+#
+# Cutover, in this order:
+#   1. This package added, mqtt: left in place. Both run; compare the API's
+#      view with Home Assistant's for a few days.
+#   2. The server's HA bridge on, and mqtt: removed from the device (the
+#      same `mqtt: !remove` packages/standalone.yaml uses). Nothing here
+#      changes -- which is why unique_id_generator is set below rather than
+#      read from mqtt:, which by then is gone.
+#   3. The server's rules switched from shadow to active one at a time.
+#
+# WHAT THIS CAN AND CANNOT DO TO THE TANK
+# All network work runs in its own FreeRTOS task. The control loop never
+# waits on it: not on DNS, not on TLS, not on a dead router (the 2026-09-30
+# watchdog reboot of the 75 gal came from exactly that, through MQTT -- see
+# idf_send_async in packages/base.yaml). With the API down the board keeps
+# regulating, backs off to one try a minute, and never reboots for it --
+# there is no reboot_timeout here, by design. "Cloud Status" says why the
+# link is down; "Cloud Failures" counts consecutive failed requests.
+#
+# Commands from the API run on the main loop through each entity's normal
+# call -- the same path Home Assistant's commands take -- so on_value
+# actions, restore_value and range limits behave identically. A value out
+# of range is refused and reported back, never clamped.
+#
+# MEMORY: one kept-alive TLS connection costs ~30-40 KB of internal heap
+# while open (mbedTLS's 16 KB receive buffer is most of it). "Heap Free" and
+# "Heap Max Block" (packages/base.yaml) before and after the first flash with
+# this package are the measurement that matters; the log also prints the
+# heap on either side of each new connection. On the nano, which already runs
+# a BLE server and client at once, watch Max Block for the first week.
+#
+# PER-DEVICE KEY: each board has its own, issued by the server when the
+# device is registered (shown once). Put it in secrets.yaml under a name for
+# that board and point the wrapper at it:
+#   substitutions:
+#     tank_cloud_key: !secret tank_cloud_key_75_gallon
+# There is deliberately no default: a missing key fails the build instead of
+# producing a board that is refused by the server forever.
+substitutions:
+  # The API's base URL. http://<lan-ip>:<port> works too, for a server on
+  # the LAN; HTTPS is the default and the reason this exists.
+  tank_cloud_url: "https://api.tm.s1m0n.app"
+  # MUST equal mqtt: discovery_unique_id_generator on this board (the build
+  # fails if mqtt: is present and they differ). Every board this package is
+  # used on sets mac; a board on ESPHome's default would say legacy.
+  tank_cloud_unique_ids: "mac"
+
+# refresh: 0s because the ref is a moving branch -- the default caches for a
+# day and you would silently build yesterday's component. Pulled from git so
+# it builds in the ESPHome dashboard with no local files; the local-*.yaml
+# wrappers point at the working tree instead.
+external_components:
+  - source:
+      type: git
+      url: https://github.com/JoshuaSeidel/tank-monitor
+      ref: main
+    components: [tank_cloud]
+    refresh: 0s
+
+tank_cloud:
+  url: ${tank_cloud_url}
+  device_key: ${tank_cloud_key}
+  unique_id_generator: ${tank_cloud_unique_ids}
+  status:
+    name: "Cloud Status"
+  failures:
+    name: "Cloud Failures"
+  # The cloud task's stack high-water mark: how much of task_stack_size the
+  # deepest call so far (a TLS handshake) left unused. Once a board has run
+  # through a few reconnects, this is the number to size the stack by.
+  stack_free:
+    name: "Cloud Task Stack Free"
