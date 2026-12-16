@@ -3,3 +3,6 @@ secrets.yaml
 .esphome/
 __pycache__/
 .esphome-preview/
+
+# Third-party app screenshots for internal UX research only -- never commit.
+design/tankly-shots/
