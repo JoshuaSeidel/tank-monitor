@@ -13,6 +13,9 @@
 #endif
 
 #include "tank_cloud_proto.h"
+#ifdef USE_TANK_CLOUD_TUNNEL
+#include "tank_cloud_tunnel_proto.h"
+#endif
 
 #include <esp_http_client.h>
 #include <freertos/FreeRTOS.h>
@@ -241,6 +244,30 @@ class TankCloud : public Component {
   static constexpr size_t RECENT = 8;
   Result recent_[RECENT]{};
   size_t recent_next_{0};
+
+#ifdef USE_TANK_CLOUD_TUNNEL
+  // ---- camera tunnel (tank_cloud_tunnel.cpp; `tunnel: true` only) ----
+  // A slot is claimed by the cloud task (busy = true, req filled) and freed
+  // by its tunnel task as the task's last act; req is not touched while busy.
+  struct Tunnel {
+    TankCloud *owner{nullptr};
+    std::atomic<bool> busy{false};
+    tunnel::Request req{};
+  };
+  Tunnel tunnels_[tunnel::MAX_TUNNELS];
+  tunnel::Url api_url_{};
+  bool api_url_ok_{false};
+  // Tunnels started but not yet reporting ok/failed. The cloud task does not
+  // park on a long poll while any are, so their result goes out at once.
+  std::atomic<int> tunnels_awaiting_{0};
+  void tunnel_setup_();
+  bool tunnel_result_due_() const;
+  void open_tunnel_(const char *id);
+  void tunnel_refuse_(const char *id, const char *error);
+  static void tunnel_entry_(void *arg);
+  void tunnel_run_(Tunnel *t);
+  void tunnel_result_(Tunnel *t, bool ok, const char *error);
+#endif
 };
 
 }  // namespace tank_cloud

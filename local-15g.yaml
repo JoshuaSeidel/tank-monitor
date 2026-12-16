@@ -4,6 +4,7 @@ substitutions:
   device_name: tank-monitor-15-gallon
   friendly_name: Tank Monitor 15 Gallon
   tank_cloud_key: "local-test-not-a-key"
+  tank_cloud_tunnel: "true"
 
 packages:
   base: !include packages/base.yaml

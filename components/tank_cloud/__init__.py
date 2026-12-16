@@ -70,6 +70,25 @@ generator is a setting here, not read from mqtt:, because cutover phase 2
 removes mqtt: (mqtt: !remove) and with it the board's
 discovery_unique_id_generator; while mqtt: is present the two must agree or
 the build fails.
+
+Camera tunnel (`tunnel: true`, off by default): a "tunnel/open" command from
+the long poll makes the board a dumb TCP pipe from the API to one camera port
+on its LAN, so the cloud can relay live video from a house with nothing else
+on it. The command's value is an object:
+  {"tunnel": "<32hex>", "host": "192.168.1.50", "port": 554,
+   "url": "wss://<this board's API host>/v1/device/tunnel/<tunnel>", "max_s": 900}
+host must be a literal RFC 1918 IPv4 address (no names), port 1-65535, and
+url wss:// on the same host and port as `url` above; max_s is capped at 1800.
+The board connects TCP to the camera (5 s), opens the WebSocket with its
+X-Device-Key over the same CA bundle, acks the command {"ok": true} once both
+are up (or {"ok": false, "error": "busy" | "camera unreachable" | "bad host"
+| "bad port" | "bad url" | "ws failed: <why>" | "low memory"}), and pipes
+bytes both ways as binary frames until either side closes, 60 s pass with no
+payload, max_s runs out, or the internal heap falls under the floor
+(tank_cloud_tunnel.cpp says why 32 KB). At most 2 at once. Each tunnel is
+its own FreeRTOS task at priority 0 -- below ESPHome's loop -- with fixed
+buffers (PSRAM when the build has it) and timeouts on every socket call.
+Off, none of it is compiled: no code, no RAM.
 """
 
 import esphome.codegen as cg
@@ -102,6 +121,7 @@ CONF_MAX_BACKOFF = "max_backoff"
 CONF_TASK_STACK_SIZE = "task_stack_size"
 CONF_FAILURES = "failures"
 CONF_STACK_FREE = "stack_free"
+CONF_TUNNEL = "tunnel"
 
 
 def _url(value):
@@ -129,6 +149,14 @@ def _key(value):
             "wrapper's substitutions (see packages/tank_cloud.yaml)"
         )
     return value
+
+
+def _tunnel_needs_https(config):
+    # The tunnel's WebSocket must be wss:// to this same host, so a board on a
+    # plain-http LAN server could never open one -- say so at build time.
+    if config[CONF_TUNNEL] and not config[CONF_URL].startswith("https://"):
+        raise cv.Invalid("tunnel: true needs an https:// url (the tunnel only opens wss:// to the same host)")
+    return config
 
 
 CONFIG_SCHEMA = cv.All(
@@ -168,6 +196,7 @@ CONFIG_SCHEMA = cv.All(
                 entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
                 icon="mdi:cloud-alert",
             ),
+            cv.Optional(CONF_TUNNEL, default=False): cv.boolean,
             cv.Optional(CONF_STACK_FREE): sensor.sensor_schema(
                 unit_of_measurement=UNIT_BYTES,
                 accuracy_decimals=0,
@@ -180,6 +209,7 @@ CONFIG_SCHEMA = cv.All(
     # esp_http_client and the FreeRTOS task model are ESP-IDF's. Every board
     # in this repo builds with esp-idf.
     cv.only_with_framework(Framework.ESP_IDF),
+    _tunnel_needs_https,
     # Built against the 2026.11 entity and mbedTLS APIs (get_name_to,
     # request_http_client, require_certificate_bundle); older releases lack
     # them, and the unique_id reproduction was checked against 2026.11.3
@@ -227,6 +257,10 @@ async def to_code(config):
     if CONF_STACK_FREE in config:
         s = await sensor.new_sensor(config[CONF_STACK_FREE])
         cg.add(var.set_stack_free_sensor(s))
+    if config[CONF_TUNNEL]:
+        # Compiles tank_cloud_tunnel.cpp and the Tunnel slots; without it
+        # neither exists in the build.
+        cg.add_define("USE_TANK_CLOUD_TUNNEL")
 
     # ESPHome builds neither the IDF HTTP client nor the TLS stack unless a
     # component asks (2026.11+). request_http_client() pulls in both, since

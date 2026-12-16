@@ -53,6 +53,13 @@ substitutions:
   # fails if mqtt: is present and they differ). Every board this package is
   # used on sets mac; a board on ESPHome's default would say legacy.
   tank_cloud_unique_ids: "mac"
+  # The camera tunnel (components/tank_cloud/__init__.py): lets the API reach
+  # an IP camera on this board's LAN and relay its live video. Off unless the
+  # WRAPPER says otherwise -- a board without it compiles none of the code:
+  #   substitutions:
+  #     tank_cloud_tunnel: "true"
+  # Only the 15 gal (no Home Assistant, no worker at that house) uses it.
+  tank_cloud_tunnel: "false"
 
 # refresh: 0s because the ref is a moving branch -- the default caches for a
 # day and you would silently build yesterday's component. Pulled from git so
@@ -70,6 +77,7 @@ tank_cloud:
   url: ${tank_cloud_url}
   device_key: ${tank_cloud_key}
   unique_id_generator: ${tank_cloud_unique_ids}
+  tunnel: ${tank_cloud_tunnel}
   status:
     name: "Cloud Status"
   failures:

@@ -35,6 +35,10 @@ substitutions:
   # tank shows up in the app, and firmware updates can be sent from the
   # app instead of uploaded on the web page at his house.
   tank_cloud_key: !secret tank_cloud_key_15_gallon
+  # The camera tunnel: lets the app show the tank camera's live video through
+  # this board (it is a dumb pipe to one port on Kaiden's LAN; the API does
+  # the ONVIF/RTSP work). Off on every other board.
+  tank_cloud_tunnel: "true"
 
 packages:
   tank_monitor:

@@ -115,6 +115,9 @@ void TankCloud::setup() {
     return;
   }
   get_mac_address_into_buffer(this->mac12_);
+#ifdef USE_TANK_CLOUD_TUNNEL
+  this->tunnel_setup_();
+#endif
 
 #ifdef USE_SENSOR
   for (auto *obj : App.get_sensors())
@@ -412,6 +415,10 @@ void TankCloud::dump_config() {
                 "  Task stack: %" PRIu32 " B",
                 this->base_url_, this->mac_unique_ids_ ? "mac" : "legacy", (unsigned) this->slots_.size(),
                 this->batch_ms_, this->command_wait_s_, this->timeout_ms_, this->max_backoff_ms_, this->task_stack_);
+#ifdef USE_TANK_CLOUD_TUNNEL
+  ESP_LOGCONFIG(TAG, "  Camera tunnel: on (RFC 1918 IPv4 only, max %d at once, <= %" PRIu32 " s each)%s",
+                tunnel::MAX_TUNNELS, tunnel::MAX_SECONDS, this->api_url_ok_ ? "" : " -- DISABLED: url is not https");
+#endif
 }
 
 // ================================================================ task side
@@ -922,6 +929,15 @@ bool TankCloud::poll_commands_(uint32_t wait_s) {
     }
     if (seen)
       continue;
+#ifdef USE_TANK_CLOUD_TUNNEL
+    // Run by the task itself, not the main loop: it only starts another task.
+    // Its value is an object, which parse_commands leaves as V_OTHER (and its
+    // action, "open", as unknown); the tunnel code reads it from the reply.
+    if (strcmp(c.key, "tunnel/open") == 0) {
+      this->open_tunnel_(c.id);
+      continue;
+    }
+#endif
     if (c.parse_error[0] != '\0') {
       Result r{};
       snprintf(r.id, sizeof(r.id), "%s", c.id);
@@ -1051,7 +1067,14 @@ void TankCloud::task_() {
       this->poll_commands_(0);
       continue;
     }
-    if (!this->any_dirty_) {
+#ifdef USE_TANK_CLOUD_TUNNEL
+    // A tunnel's ok/failed is due within seconds; do not sit on a 25 s long
+    // poll while it is (the loop comes round every 50 ms and posts it).
+    const bool hold_poll = this->tunnel_result_due_();
+#else
+    constexpr bool hold_poll = false;
+#endif
+    if (!this->any_dirty_ && !hold_poll) {
       // Quiet: wait for commands on a long poll, but never past the next
       // full state set. A change that arrives meanwhile waits for the poll
       // to return -- see "One connection" in __init__.py.
