@@ -48,7 +48,9 @@
 substitutions:
   # The API's base URL. http://<lan-ip>:<port> works too, for a server on
   # the LAN; HTTPS is the default and the reason this exists.
-  tank_cloud_url: "https://api.tm.s1m0n.app"
+  # api.tankmon.app since 2026-12-17; boards flashed before then use the old
+  # https://api.tm.s1m0n.app, which the server keeps answering on.
+  tank_cloud_url: "https://api.tankmon.app"
   # MUST equal mqtt: discovery_unique_id_generator on this board (the build
   # fails if mqtt: is present and they differ). Every board this package is
   # used on sets mac; a board on ESPHome's default would say legacy.

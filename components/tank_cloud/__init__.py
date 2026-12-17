@@ -163,7 +163,7 @@ CONFIG_SCHEMA = cv.All(
     cv.Schema(
         {
             cv.GenerateID(): cv.declare_id(TankCloud),
-            cv.Optional(CONF_URL, default="https://api.tm.s1m0n.app"): _url,
+            cv.Optional(CONF_URL, default="https://api.tankmon.app"): _url,
             cv.Required(CONF_DEVICE_KEY): _key,
             cv.Required(CONF_UNIQUE_ID_GENERATOR): cv.one_of("mac", "legacy", lower=True),
             cv.Optional(CONF_BATCH_INTERVAL, default="2s"): cv.All(
