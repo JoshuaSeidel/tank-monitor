@@ -15,7 +15,15 @@
 #include <esp_ota_ops.h>
 #include <esp_partition.h>
 #include <esp_timer.h>
+// SHA-256 of a downloaded firmware image. ESP-IDF 5 (mbedTLS 3) has the legacy mbedtls_sha256_*
+// API; ESP-IDF 6 ships mbedTLS 4, which removed it in favour of PSA Crypto (always enabled there).
+#if __has_include(<mbedtls/sha256.h>)
 #include <mbedtls/sha256.h>
+#define TANK_CLOUD_SHA_LEGACY 1
+#else
+#include <psa/crypto.h>
+#define TANK_CLOUD_SHA_LEGACY 0
+#endif
 #include <nvs.h>
 
 #include <algorithm>
@@ -27,6 +35,46 @@ namespace esphome {
 namespace tank_cloud {
 
 static const char *const TAG = "tank_cloud";
+
+namespace {
+// Streaming SHA-256 over whichever crypto API this ESP-IDF has (see the includes).
+class Sha256 {
+ public:
+#if TANK_CLOUD_SHA_LEGACY
+  Sha256() {
+    mbedtls_sha256_init(&this->ctx_);
+    this->ok_ = mbedtls_sha256_starts(&this->ctx_, 0) == 0;
+  }
+  ~Sha256() { mbedtls_sha256_free(&this->ctx_); }
+  void update(const uint8_t *data, size_t len) {
+    if (this->ok_)
+      this->ok_ = mbedtls_sha256_update(&this->ctx_, data, len) == 0;
+  }
+  bool finish(uint8_t out[32]) { return this->ok_ && mbedtls_sha256_finish(&this->ctx_, out) == 0; }
+#else
+  Sha256() { this->ok_ = psa_crypto_init() == PSA_SUCCESS && psa_hash_setup(&this->op_, PSA_ALG_SHA_256) == PSA_SUCCESS; }
+  ~Sha256() { psa_hash_abort(&this->op_); }
+  void update(const uint8_t *data, size_t len) {
+    if (this->ok_)
+      this->ok_ = psa_hash_update(&this->op_, data, len) == PSA_SUCCESS;
+  }
+  bool finish(uint8_t out[32]) {
+    size_t n = 0;
+    return this->ok_ && psa_hash_finish(&this->op_, out, 32, &n) == PSA_SUCCESS && n == 32;
+  }
+#endif
+  Sha256(const Sha256 &) = delete;
+  Sha256 &operator=(const Sha256 &) = delete;
+
+ private:
+#if TANK_CLOUD_SHA_LEGACY
+  mbedtls_sha256_context ctx_;
+#else
+  psa_hash_operation_t op_ = PSA_HASH_OPERATION_INIT;
+#endif
+  bool ok_{false};
+};
+}  // namespace
 
 using proto::Action;
 using proto::Command;
@@ -1317,9 +1365,7 @@ bool TankCloud::install_firmware_() {
     this->drop_connection_();
     return refuse("could not open the app slot: %s", esp_err_to_name(err));
   }
-  mbedtls_sha256_context sha;
-  mbedtls_sha256_init(&sha);
-  mbedtls_sha256_starts(&sha, 0);
+  Sha256 sha;
   uint32_t total = 0;
   uint32_t shown_pct = 0;
   err = ESP_OK;
@@ -1328,7 +1374,7 @@ bool TankCloud::install_firmware_() {
     const int n = esp_http_client_read(this->client_, this->resp_buf_, want);
     if (n <= 0)
       break;
-    mbedtls_sha256_update(&sha, reinterpret_cast<const unsigned char *>(this->resp_buf_), n);
+    sha.update(reinterpret_cast<const uint8_t *>(this->resp_buf_), static_cast<size_t>(n));
     err = esp_ota_write(ota, this->resp_buf_, n);
     if (err != ESP_OK)
       break;
@@ -1340,8 +1386,7 @@ bool TankCloud::install_firmware_() {
     }
   }
   uint8_t digest[32];
-  mbedtls_sha256_finish(&sha, digest);
-  mbedtls_sha256_free(&sha);
+  const bool hashed = sha.finish(digest);
   if (err != ESP_OK) {
     esp_ota_abort(ota);
     this->drop_connection_();
@@ -1356,6 +1401,10 @@ bool TankCloud::install_firmware_() {
   if (!esp_http_client_is_persistent_connection(this->client_))
     this->drop_connection_();
 
+  if (!hashed) {
+    esp_ota_abort(ota);
+    return refuse("could not compute the image's sha256");
+  }
   char hex[65];
   proto::hex_encode(digest, sizeof(digest), hex);
   if (strcmp(hex, offer.sha256) != 0) {
