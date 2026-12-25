@@ -201,8 +201,11 @@ int main() {
     const char *r2 = R"({"device_id":"d","states_interval_s":1})";
     parse_hello_reply(r2, strlen(r2), &interval, id, sizeof(id));
     expect(interval == 10, "states_interval_s clamped to >= 10");
-    expect(parse_states_reply("{\"commands_pending\":3}", 22) == 3, "commands_pending");
-    expect(parse_states_reply("garbage", 7) == -1, "bad states reply");
+    bool live = true;
+    expect(parse_states_reply("{\"commands_pending\":3}", 22, &live) == 3 && !live, "commands_pending, older server");
+    const char *watched = "{\"commands_pending\":0,\"firmware\":null,\"live\":true}";
+    expect(parse_states_reply(watched, strlen(watched), &live) == 0 && live, "states reply: watched");
+    expect(parse_states_reply("garbage", 7, &live) == -1 && !live, "bad states reply");
   }
 
   // ---- commands ----

@@ -538,6 +538,7 @@ void TankCloud::drop_connection_() {
 void TankCloud::fail_(const char *what, int code) {
   uint32_t n = ++this->failures_;
   this->drop_connection_();
+  this->live_ = false;
   this->need_hello_ = true;
   this->full_pending_ = true;
   uint32_t shift = std::min<uint32_t>(n - 1, 16);
@@ -918,7 +919,7 @@ bool TankCloud::post_states_(bool full) {
     this->fail_("states", status);
     return false;
   }
-  int pending = proto::parse_states_reply(this->resp_buf_, this->resp_len_);
+  int pending = proto::parse_states_reply(this->resp_buf_, this->resp_len_, &this->live_);
   if (pending > 0)
     this->commands_pending_ = pending;
   this->take_offer_();
@@ -928,7 +929,9 @@ bool TankCloud::post_states_(bool full) {
 
 bool TankCloud::poll_commands_(uint32_t wait_s) {
   char path[48];
-  snprintf(path, sizeof(path), "/v1/device/commands?wait=%" PRIu32, wait_s);
+  // live=1: this build does not mind an empty answer after a quarter second,
+  // which is how long the server holds a poll while the tank is watched.
+  snprintf(path, sizeof(path), "/v1/device/commands?wait=%" PRIu32 "&live=1", wait_s);
   // The server holds a long poll open for up to wait_s; the timeout covers
   // that plus the ordinary request timeout.
   const uint32_t started = millis();
@@ -936,7 +939,7 @@ bool TankCloud::poll_commands_(uint32_t wait_s) {
   this->commands_pending_ = 0;
   // A long poll that comes back empty at once (a server or proxy that does
   // not hold it) must not turn into a request loop.
-  const bool quick_empty = wait_s > 0 && (millis() - started) < 1000 &&
+  const bool quick_empty = wait_s > 0 && (millis() - started) < 200 &&
                            (status == 204 || (status == 200 && this->resp_len_ <= 2));
   if (quick_empty)
     vTaskDelay(pdMS_TO_TICKS(1000));
@@ -1106,7 +1109,8 @@ void TankCloud::task_() {
 
     const bool full_due =
         this->full_pending_ || (now - this->last_full_ms_) >= this->states_interval_s_ * 1000;
-    const bool batch_due = this->any_dirty_ && (now - this->last_post_ms_) >= this->batch_ms_;
+    const uint32_t batch_ms = this->live_ ? LIVE_BATCH_MS : this->batch_ms_;
+    const bool batch_due = this->any_dirty_ && (now - this->last_post_ms_) >= batch_ms;
     if (full_due || batch_due) {
       this->post_states_(full_due);
       continue;

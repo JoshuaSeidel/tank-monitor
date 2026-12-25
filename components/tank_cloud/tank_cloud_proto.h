@@ -250,11 +250,14 @@ inline bool parse_hello_reply(const char *json, size_t len, uint32_t *states_int
   return true;
 }
 
-// {"commands_pending":N}. -1 if it cannot be read.
-inline int parse_states_reply(const char *json, size_t len) {
+// {"commands_pending":N,"live":true}. -1 if it cannot be read. live: someone
+// has this tank open in the app (absent from older servers: false).
+inline int parse_states_reply(const char *json, size_t len, bool *live) {
+  *live = false;
   JsonDocument doc;
   if (deserializeJson(doc, json, len) != DeserializationError::Ok)
     return -1;
+  *live = doc["live"] | false;
   const JsonVariant pending = doc["commands_pending"];
   if (!pending.is<int>())
     return -1;

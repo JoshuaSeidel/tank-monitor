@@ -12,9 +12,12 @@ component is the device half of that protocol:
                             every Home Assistant entity id unchanged.
   POST /v1/device/states    changes batched every ~2 s, plus everything
                             every states_interval_s (the server says how
-                            often; 60 s by default).
-  GET  /v1/device/commands  long poll; each command runs on the MAIN loop
-                            through the entity's own call API and is acked
+                            often; 60 s by default). While someone has the
+                            tank open in the app the reply says "live": true
+                            and changes go out every 200 ms.
+  GET  /v1/device/commands  long poll (held only ~250 ms while the tank is
+                            watched, so a change never waits behind it);
+                            each command runs on the MAIN loop through the entity's own call API and is acked
                             to /v1/device/commands/{id}/result.
 
   Remote firmware: a hello or states reply may carry "firmware": {id, size,
@@ -56,7 +59,8 @@ configured) and the all-in-ones already carry BLE -- the nano runs a BLE
 server and client at once. So there is one kept-alive connection, and the
 long poll shares it: the task only parks on a long poll when no state change
 is waiting, and never past the next full state set. A change that arrives
-during a poll goes out when the poll returns (at most command_wait later);
+during a poll goes out when the poll returns (at most command_wait later, about
+250 ms while someone watches the tank);
 while states are flowing, commands are picked up from the commands_pending
 count every states reply carries, within one batch interval.
 

@@ -219,6 +219,11 @@ class TankCloud : public Component {
   uint32_t last_full_ms_{0};
   bool full_pending_{true};
   int commands_pending_{0};
+  // Someone is watching this tank in the app, as of the last states reply.
+  // Changes then go out every LIVE_BATCH_MS instead of batch_ms_, and the
+  // server keeps each long poll short, so nothing waits behind one.
+  static constexpr uint32_t LIVE_BATCH_MS = 200;
+  bool live_{false};
   uint32_t backoff_until_ms_{0};
   char mac12_[13]{};
   char device_id_[48]{};
